@@ -1,7 +1,7 @@
 {
     "name": "supersplat-desktop",
     "productName": "SuperSplat",
-    "version": "3.7.0",
+    "version": "3.7.3",
     "description": "SuperSplat (editor de Gaussian Splats) como aplicación de escritorio para Windows",
     "main": "main.js",
     "author": "SuperSplat Desktop",
@@ -77,6 +77,15 @@
                 "role": "Editor"
             }
         ],
-        "publish": null
+        "publish": [
+            {
+                "provider": "github",
+                "owner": "edusmza",
+                "repo": "supersplat-desktop"
+            }
+        ]
+    },
+    "dependencies": {
+        "electron-updater": "6.8.11"
     }
 }

@@ -9,9 +9,17 @@ const HOST = 'supersplat';
 const EDITOR_DIR = path.join(__dirname, 'editor');
 const SPLAT_EXT = ['.ply', '.splat', '.sog', '.spz', '.ksplat', '.lcc', '.ssproj', '.json', '.zip'];
 
+// repositorio de GitHub donde se publican las versiones (para las actualizaciones)
+const UPDATE_REPO = 'edusmza/supersplat-desktop';
+
 // archivos abiertos desde el sistema (doble clic / "Abrir con") -> token temporal
 const openedFiles = new Map();
 let openCounter = 0;
+
+// En notebooks con dos placas de video, usar la dedicada: la integrada es más
+// lenta y es la que más fácil dispara el reinicio de GPU de Windows (TDR) al
+// comprimir escenas para exportar (SOG / HTML).
+app.commandLine.appendSwitch('force_high_performance_gpu');
 
 protocol.registerSchemesAsPrivileged([
     {
@@ -171,6 +179,9 @@ function createWindow(files = []) {
         } else if (input.key === 'F12') {
             win.webContents.toggleDevTools();
             e.preventDefault();
+        } else if (input.control && input.shift && input.key.toLowerCase() === 'u') {
+            checkForUpdates(true);
+            e.preventDefault();
         }
     });
 
@@ -210,6 +221,118 @@ function createWindow(files = []) {
     return win;
 }
 
+// ---------------------------------------------------------------------------
+// Actualizaciones automáticas desde GitHub Releases (electron-updater).
+// - Instalada: descarga la versión nueva en segundo plano y ofrece reiniciar;
+//   si se elige "Más tarde", se instala sola al cerrar la app.
+// - Portable: no puede reemplazarse a sí misma, así que avisa y abre la página
+//   de descarga.
+// Busca al abrir la app y cada 6 horas; Ctrl+Shift+U busca a mano.
+// ---------------------------------------------------------------------------
+const isPortable = !!process.env.PORTABLE_EXECUTABLE_DIR;
+let autoUpdater = null;
+let manualCheck = false;
+let updateNotified = false;
+
+const parentWindow = () => BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0] || null;
+
+const showInfo = (options) => {
+    const win = parentWindow();
+    const opts = { type: 'info', title: 'SuperSplat', noLink: true, ...options };
+    return win ? dialog.showMessageBox(win, opts) : dialog.showMessageBox(opts);
+};
+
+function setupAutoUpdates() {
+    if (!app.isPackaged) return;
+    try {
+        ({ autoUpdater } = require('electron-updater'));
+    } catch (err) {
+        console.warn('electron-updater no disponible:', err.message);
+        return;
+    }
+
+    // origen explícito: no depende del app-update.yml que genera el instalador
+    const [owner, repo] = UPDATE_REPO.split('/');
+    autoUpdater.setFeedURL({ provider: 'github', owner, repo });
+    autoUpdater.autoDownload = !isPortable;
+    autoUpdater.autoInstallOnAppQuit = !isPortable;
+    autoUpdater.logger = null;
+
+    autoUpdater.on('update-available', async (info) => {
+        if (!isPortable) {
+            if (manualCheck) {
+                manualCheck = false;
+                showInfo({
+                    message: `Descargando la versión ${info.version}…`,
+                    detail: 'Cuando termine te aviso para reiniciar.'
+                });
+            }
+            return;
+        }
+        if (updateNotified && !manualCheck) return;
+        updateNotified = true;
+        manualCheck = false;
+        const { response } = await showInfo({
+            message: `Hay una versión nueva de SuperSplat: ${info.version}`,
+            detail: `Tenés la ${app.getVersion()}. La versión portable no se puede actualizar sola: ` +
+                'descargá el nuevo .exe desde la página de GitHub.',
+            buttons: ['Abrir la página de descarga', 'Más tarde'],
+            defaultId: 0,
+            cancelId: 1
+        });
+        if (response === 0) shell.openExternal(`https://github.com/${UPDATE_REPO}/releases/latest`);
+    });
+
+    autoUpdater.on('update-not-available', () => {
+        if (!manualCheck) return;
+        manualCheck = false;
+        showInfo({ message: 'Ya tenés la última versión', detail: `SuperSplat ${app.getVersion()}` });
+    });
+
+    autoUpdater.on('update-downloaded', async (info) => {
+        if (updateNotified) return;
+        updateNotified = true;
+        const { response } = await showInfo({
+            message: `La versión ${info.version} está lista para instalarse`,
+            detail: 'Se instala al reiniciar SuperSplat (tarda unos segundos). ' +
+                'Si elegís "Más tarde", se instala sola cuando cierres la app.',
+            buttons: ['Reiniciar ahora', 'Más tarde'],
+            defaultId: 0,
+            cancelId: 1
+        });
+        // instalación silenciosa y volver a abrir la app al terminar
+        if (response === 0) autoUpdater.quitAndInstall(true, true);
+    });
+
+    autoUpdater.on('error', (err) => {
+        console.warn('Actualizaciones:', err?.message ?? err);
+        if (!manualCheck) return; // sin conexión, etc.: no molestar
+        manualCheck = false;
+        showInfo({
+            type: 'warning',
+            message: 'No se pudo buscar actualizaciones',
+            detail: String(err?.message ?? err).split('\n')[0]
+        });
+    });
+
+    setTimeout(() => checkForUpdates(false), 5000);
+    setInterval(() => checkForUpdates(false), 6 * 60 * 60 * 1000);
+}
+
+function checkForUpdates(manual) {
+    if (!autoUpdater) {
+        if (manual) {
+            showInfo({
+                message: 'Actualizaciones no disponibles',
+                detail: 'Solo funcionan en la app instalada o portable, no al correrla desde el código.'
+            });
+        }
+        return;
+    }
+    manualCheck = manual;
+    autoUpdater.checkForUpdates().catch(() => { /* se informa en 'error' */ });
+}
+
 // una sola instancia: abrir un archivo con la app ya abierta crea otra ventana
 if (!app.requestSingleInstanceLock()) {
     app.quit();
@@ -232,6 +355,7 @@ if (!app.requestSingleInstanceLock()) {
         registerProtocol();
         handleRestrictedFolders();
         createWindow(filesFromArgv(process.argv));
+        setupAutoUpdates();
     });
 
     app.on('window-all-closed', () => app.quit());

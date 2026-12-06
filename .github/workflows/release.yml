@@ -1,11 +1,15 @@
 name: Release
 
-# Compila la app en Windows y publica un Release al subir una etiqueta v*
-# (por ejemplo: git tag v3.7.0 && git push origin v3.7.0).
-# También se puede lanzar a mano desde la pestaña Actions indicando la versión
-# (por ejemplo v3.7.0): en ese caso el workflow crea la etiqueta y el Release.
-# Para publicar correcciones de la app sin cambiar de SuperSplat se agrega un
-# sufijo -rN (ej. v3.7.0-r2): se compila SuperSplat v3.7.0 igual.
+# Compila la app en Windows y publica un Release en GitHub. Las apps ya
+# instaladas lo detectan solas y se actualizan (ver "Actualizaciones" en README).
+#
+# Cómo lanzarlo:
+#   - Pestaña Actions → Release → Run workflow, escribiendo la versión (ej. v3.7.4)
+#   - o subiendo una etiqueta: git tag v3.7.4 && git push origin v3.7.4
+#
+# La versión tiene que ser MAYOR que la última publicada (formato vX.Y.Z), si no
+# las apps instaladas no la toman como actualización.
+# La versión de SuperSplat que se compila es la del archivo SUPERSPLAT_VERSION.
 
 on:
   push:
@@ -14,9 +18,8 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Versión a publicar (ej. v3.7.0, o v3.7.0-r2 para una corrección de la app)'
+        description: 'Versión a publicar, mayor que la última (ej. v3.7.4)'
         required: true
-        default: 'v3.7.0'
 
 permissions:
   contents: write
@@ -30,6 +33,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Validar la versión
+        shell: bash
+        run: |
+          if ! [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::La versión debe tener el formato vX.Y.Z (por ejemplo v3.7.4). Recibido: $VERSION"
+            exit 1
+          fi
+          echo "SUPERSPLAT=$(tr -d '[:space:]' < SUPERSPLAT_VERSION)" >> "$GITHUB_ENV"
+
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -38,9 +50,8 @@ jobs:
       - name: Instalar dependencias
         run: npm ci
 
-      - name: Compilar SuperSplat
-        shell: bash
-        run: SUPERSPLAT_REF="${VERSION%%-r*}" npm run build:editor
+      - name: Compilar SuperSplat (con los parches de patches/)
+        run: npm run build:editor
 
       - name: Usar la versión en package.json
         shell: bash
@@ -53,7 +64,10 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: SuperSplat-Windows
-          path: release/*.exe
+          path: |
+            release/*.exe
+            release/*.blockmap
+            release/latest.yml
 
       - name: Publicar Release
         uses: softprops/action-gh-release@v2
@@ -61,13 +75,18 @@ jobs:
           tag_name: ${{ env.VERSION }}
           target_commitish: ${{ github.sha }}
           name: SuperSplat Desktop ${{ env.VERSION }}
-          files: release/*.exe
+          make_latest: 'true'
+          # latest.yml y .blockmap los usan las actualizaciones automáticas
+          files: |
+            release/*.exe
+            release/*.blockmap
+            release/latest.yml
           body: |
-            SuperSplat Desktop basado en [SuperSplat ${{ env.VERSION }}](https://github.com/playcanvas/supersplat/releases/tag/${{ env.VERSION }}) de PlayCanvas.
+            SuperSplat Desktop ${{ env.VERSION }}, basado en [SuperSplat ${{ env.SUPERSPLAT }}](https://github.com/playcanvas/supersplat/releases/tag/${{ env.SUPERSPLAT }}) de PlayCanvas.
 
             ## Descargas
-            - **SuperSplat-Setup-*.exe**: instalador con accesos directos, desinstalador y asociación de archivos (`.ply`, `.splat`, `.sog`, `.spz`, `.ksplat`, `.ssproj`).
-            - **SuperSplat-Portable-*.exe**: un solo ejecutable que no requiere instalación.
+            - **SuperSplat-Setup-*.exe**: instalador. Se actualiza solo cuando hay una versión nueva.
+            - **SuperSplat-Portable-*.exe**: un solo ejecutable sin instalación. Avisa cuando hay una versión nueva, pero hay que descargarla a mano.
 
             ## Requisitos
             - Windows 10/11 de 64 bits.
@@ -75,4 +94,4 @@ jobs:
 
             ## Notas
             - Los ejecutables no están firmados. Si aparece el aviso "Windows protegió su PC", hacé clic en **Más información → Ejecutar de todas formas**.
-            - Atajos: **F11** pantalla completa, **F12** herramientas de desarrollo.
+            - Atajos: **F11** pantalla completa, **F12** herramientas de desarrollo, **Ctrl+Shift+U** buscar actualizaciones.

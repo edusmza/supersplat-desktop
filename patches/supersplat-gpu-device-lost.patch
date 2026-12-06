@@ -1,0 +1,111 @@
+diff --git a/src/splat-serialize.ts b/src/splat-serialize.ts
+index e6b8ed3..5834535 100644
+--- a/src/splat-serialize.ts
++++ b/src/splat-serialize.ts
+@@ -620,10 +620,29 @@ const createGpuDevice = async (): Promise<WebgpuGraphicsDevice> => {
+     // @ts-ignore - externalBackbuffer is an internal property
+     graphicsDevice.externalBackbuffer = cachedBackbuffer;
+ 
++    // [supersplat-desktop] Forget a lost device (e.g. a Windows GPU reset), so
++    // the next export creates a fresh one instead of failing until restart.
++    // @ts-ignore - wgpu is an internal property
++    (graphicsDevice.wgpu as GPUDevice).lost.then((info) => {
++        console.warn(`SOG compute device lost: ${info.reason} ${info.message}`);
++        gpuDeviceLost = true;
++        if (cachedGpuDevice === graphicsDevice) {
++            cachedGpuDevice = null;
++            cachedBackbuffer = null;
++        }
++    });
++
+     cachedGpuDevice = graphicsDevice;
+     return graphicsDevice;
+ };
+ 
++// [supersplat-desktop] set when the compute device is lost mid-export
++let gpuDeviceLost = false;
++
++const isDeviceLostError = (error: unknown) => {
++    return gpuDeviceLost || /device.*(lost|destroyed)/i.test(String((error as Error)?.message ?? error));
++};
++
+ /**
+  * Stream the given splats to a file via splat-transform's writeSource. Streaming
+  * formats (ply/sog/splat) never build a whole-scene copy; the rest materialize a
+@@ -637,16 +656,69 @@ const writeSplatFile = async (
+     options: Options,
+     fs: FileSystem
+ ): Promise<void> => {
+-    const built = await createExportSource(splats, settings);
+-    if (!built) {
++    const attempt = async (target: FileSystem) => {
++        const built = await createExportSource(splats, settings);
++        if (!built) {
++            return;
++        }
++        const { source, pool } = built;
++        try {
++            await writeSource({ filename, outputFormat, source, pool, options, createDevice: createGpuDevice }, target);
++        } finally {
++            await source.close();
++            pool.destroy();
++        }
++    };
++
++    // only the compressed formats use the GPU; the rest stream straight out
++    const usesGpu = /^(sog|html)/.test(outputFormat);
++    if (!usesGpu) {
++        await attempt(fs);
+         return;
+     }
+-    const { source, pool } = built;
++
++    // [supersplat-desktop] If the GPU device is lost while compressing (the
++    // OS reset the GPU), retry once with a fresh device before giving up. A
++    // failed write aborts its destination, so the result is built in memory
++    // and only copied to `fs` once compression has succeeded.
++    const run = async () => {
++        const memFs = new MemoryFileSystem();
++        await attempt(memFs);
++        return memFs;
++    };
++
++    let memFs: MemoryFileSystem;
++    gpuDeviceLost = false;
+     try {
+-        await writeSource({ filename, outputFormat, source, pool, options, createDevice: createGpuDevice }, fs);
+-    } finally {
+-        await source.close();
+-        pool.destroy();
++        memFs = await run();
++    } catch (error) {
++        if (!isDeviceLostError(error)) {
++            throw error;
++        }
++        console.warn('GPU device lost during export, retrying with a new device', error);
++        splatTransformLogger.unwindAll(true);
++        cachedGpuDevice = null;
++        cachedBackbuffer = null;
++        gpuDeviceLost = false;
++        try {
++            memFs = await run();
++        } catch (retryError) {
++            if (!isDeviceLostError(retryError)) {
++                throw retryError;
++            }
++            cachedGpuDevice = null;
++            cachedBackbuffer = null;
++            throw new Error(
++                'La placa de video se reinició mientras se comprimía la escena (WebGPU: device lost). ' +
++                'Probá exportar con menos bandas SH (con 0 no se usa la placa de video) o actualizá los drivers de video.'
++            );
++        }
++    }
++
++    for (const [name, data] of memFs.results.entries()) {
++        const writer = await fs.createWriter(name);
++        await writer.write(data);
++        await writer.close();
+     }
+ };
+ 
